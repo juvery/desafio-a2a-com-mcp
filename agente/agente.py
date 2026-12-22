@@ -1,8 +1,9 @@
 """Servidor A2A 1.0 da central de salas: Agent Card, SendMessage e GetTask."""
 
+import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import uvicorn
 from a2a.server.context import ServerCallContext
@@ -16,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 
 from cliente_mcp import CentralDeSalas, criar_cliente
-from ponte import Ponte
+from ponte import PRAZO_DA_PAUSA, Ponte
 
 HOST = "127.0.0.1"
 PORTA = int(os.environ.get("AGENTE_PORTA", "7300"))
@@ -73,17 +74,27 @@ class ContextoComVersaoPadrao(DefaultServerCallContextBuilder):
 def criar_app() -> Starlette:
     cliente = criar_cliente(URL_MCP)
     card = agent_card()
+    tasks = InMemoryTaskStore()
+    ponte = Ponte(CentralDeSalas(cliente), tasks)
     handler = DefaultRequestHandler(
-        agent_executor=Ponte(CentralDeSalas(cliente)),
-        task_store=InMemoryTaskStore(),
+        agent_executor=ponte,
+        task_store=tasks,
         agent_card=card,
+        # Cada Task parada mantém rotinas do SDK em memória; isto as libera após o mesmo prazo.
+        interrupted_task_timeout=PRAZO_DA_PAUSA,
     )
 
     @asynccontextmanager
     async def ciclo_de_vida(_: Starlette):
         async with cliente:
-            yield
-            await handler.aclose()
+            limpeza = asyncio.create_task(ponte.limpar_periodicamente(), name="limpeza-de-pausas")
+            try:
+                yield
+            finally:
+                limpeza.cancel()
+                with suppress(asyncio.CancelledError):
+                    await limpeza
+                await handler.aclose()
 
     return Starlette(
         routes=[

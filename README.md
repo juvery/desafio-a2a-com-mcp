@@ -95,7 +95,7 @@ cerca de 1 segundo.
 ```
 [mcp] metodo="tools/list" id=1 traceparent="00-<trace-id>-<span-id>-01" nome=null retry=false cliente="agente-central-de-salas"
 ```
-- **Testes de regressão da retomada**, com o relógio simulado: com o Python do ambiente virtual, rode
+- **Testes da retomada e da limpeza das pausas**, com os relógios simulados: com o Python do ambiente virtual, rode
   `python -m unittest discover -s testes -b -v`. Eles usam portas próprias e não dependem dos dois processos.
 - Variáveis opcionais: `MCP_PORTA` (7301), `AGENTE_PORTA` (7300) e `MCP_URL` (`http://127.0.0.1:7301/mcp`).
 
@@ -140,6 +140,22 @@ Task continua em `TASK_STATE_INPUT_REQUIRED`.
   `requestState` não aparece em nenhuma resposta A2A.
 - Se o agente reiniciar, Tasks e pausas se perdem.
 
+### Limpeza das pausas abandonadas
+
+- **Prazo:** 15 minutos a partir do recebimento da pergunta, o mesmo do `requestState`. O estado é opaco, então o
+  prazo é uma constante do agente (`PRAZO_DA_PAUSA`) e precisa acompanhar a do servidor MCP
+  (`VALIDADE_DO_ESTADO`). Escolha inválida e `GetTask` não renovam o prazo. Uma pergunta nova do servidor
+  recebe prazo próprio.
+- **Intervalo:** o agente verifica as pausas a cada 30 segundos, mesmo sem tráfego. Uma Task abandonada termina
+  entre 15 minutos e 15 minutos e 30 segundos, em `TASK_STATE_FAILED`, com a orientação de enviar um novo
+  pedido no status e no histórico. Ela continua disponível em `GetTask`.
+- **Continuação tardia:** vencido o prazo e antes da limpeza, a própria continuação encerra a Task com a mesma
+  orientação. Depois da limpeza, ela é recusada com erro.
+- **Coordenação:** execução, cancelamento e limpeza usam uma trava por Task. A limpeza não interrompe uma
+  retomada em andamento, e o cancelamento espera o desfecho dela: se a reserva saiu, a Task termina concluída.
+- **Memória:** cada Task parada mantém rotinas do SDK A2A vivas. `interrupted_task_timeout` as libera após 15
+  minutos sem atividade. As Tasks encerradas ficam em memória até o agente parar.
+
 ### Agente como host MCP
 
 - **Descoberta:** a cada pedido novo, o agente chama `tools/list` e usa a tool que exige exatamente os campos
@@ -171,7 +187,7 @@ Task continua em `TASK_STATE_INPUT_REQUIRED`.
 ## Saída do validador
 
 ```
-trace-id desta execucao: fefc466735e5d061b53000d3a7220739
+trace-id desta execucao: f145c8715ddd7b3e2b3ecaafe252e06e
 procure esse valor no stderr do servidor MCP para conferir a propagacao do traceparent.
 
 PASS 01 tools/list traz as tres tools
