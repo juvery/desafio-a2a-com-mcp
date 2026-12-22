@@ -14,7 +14,7 @@ from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
 from a2a.types.a2a_pb2 import Task, TaskState, TaskStatus
-from mcp_types import CallToolResult, ElicitResult, InputRequiredResult, TextContent, Tool
+from mcp_types import INVALID_PARAMS, CallToolResult, ElicitResult, InputRequiredResult, TextContent, Tool
 
 from cliente_mcp import CentralDeSalas, MCPError, trace_de
 
@@ -25,6 +25,7 @@ _PEDIDO = re.compile(
 )
 _ESCOLHA = re.compile(r"escolha=(\S+)")
 FORMATO = "reservar sala=<id> inicio=<iso8601> fim=<iso8601> responsavel=<nome>"
+RETOMADA_IMPOSSIVEL = "Não foi possível retomar a reserva. Envie um novo pedido."
 
 
 class PedidoRecusado(Exception):
@@ -51,6 +52,19 @@ class Pausa:
     @property
     def pergunta(self) -> str:
         return f"alternativas: {', '.join(self.opcoes)}"
+
+
+def _estado_recusado(erro: MCPError) -> bool:
+    """O servidor MCP não aceitou o `requestState`: venceu, ou não confere com a chave atual.
+
+    O SDK não distingue os dois casos. O motivo vem em `data`, porque -32602 sozinho
+    também cobre outros erros de parâmetro.
+    """
+    return (
+        erro.code == INVALID_PARAMS
+        and isinstance(erro.data, dict)
+        and erro.data.get("reason") == "invalid_request_state"
+    )
 
 
 def _tool_de_reserva(tools: list[Tool], campos: set[str]) -> str:
@@ -96,9 +110,10 @@ class Ponte(AgentExecutor):
             await self._terminar(task, TaskState.TASK_STATE_FAILED, str(recusa))
         except MCPError as erro:
             logger.warning("task %s: erro do servidor MCP %s: %s", context.task_id, erro.code, erro)
-            await self._terminar(
-                task, TaskState.TASK_STATE_FAILED, f"A chamada ao servidor de salas falhou ({erro.code}): {erro}"
-            )
+            texto_do_erro = f"A chamada ao servidor de salas falhou ({erro.code}): {erro}"
+            if pausa is not None and _estado_recusado(erro):
+                texto_do_erro = RETOMADA_IMPOSSIVEL
+            await self._terminar(task, TaskState.TASK_STATE_FAILED, texto_do_erro)
         except Exception:
             logger.exception("task %s: falha inesperada", context.task_id)
             await self._terminar(task, TaskState.TASK_STATE_FAILED, "Falha ao falar com o servidor de salas")

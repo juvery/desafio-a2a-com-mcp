@@ -95,6 +95,8 @@ cerca de 1 segundo.
 ```
 [mcp] metodo="tools/list" id=1 traceparent="00-<trace-id>-<span-id>-01" nome=null retry=false cliente="agente-central-de-salas"
 ```
+- **Testes de regressão da retomada**, com o relógio simulado: com o Python do ambiente virtual, rode
+  `python -m unittest discover -s testes -b -v`. Eles usam portas próprias e não dependem dos dois processos.
 - Variáveis opcionais: `MCP_PORTA` (7301), `AGENTE_PORTA` (7300) e `MCP_URL` (`http://127.0.0.1:7301/mcp`).
 
 ## Onde a ponte acontece
@@ -114,7 +116,8 @@ e `retomar` conclui o pedido a partir do que veio selado.
 
 - **Cifra:** AES-256-GCM, pelo `RequestStateSecurity` do SDK, com a chave derivada de
   `REQUEST_STATE_SECRET`. O estado fica ilegível para o cliente, e qualquer alteração gera `-32602`.
-- **Validade:** 15 minutos. Depois disso, `-32602`.
+- **Validade:** 15 minutos. Depois disso, `-32602`. Nesse caso o agente termina a Task em
+  `TASK_STATE_FAILED`, com uma mensagem que orienta a enviar um novo pedido, e nada é reservado.
 - **Conteúdo:** o pedido inteiro (sala, início, fim, responsável) e as alternativas oferecidas. O servidor
   não guarda nada entre a pergunta e o retry, por isso o retry funciona depois de um reinício.
 - **Argumentos do retry:** não são usados. O SDK recusa o estado quando eles divergem do que foi selado.
@@ -168,7 +171,7 @@ Task continua em `TASK_STATE_INPUT_REQUIRED`.
 ## Saída do validador
 
 ```
-trace-id desta execucao: 9d0ace47969c6de10f194561248f2843
+trace-id desta execucao: fefc466735e5d061b53000d3a7220739
 procure esse valor no stderr do servidor MCP para conferir a propagacao do traceparent.
 
 PASS 01 tools/list traz as tres tools
