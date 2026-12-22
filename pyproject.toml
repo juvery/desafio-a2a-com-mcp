@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a-ponte"
+version = "1.0.0"
+description = "Agente A2A com MCP por dentro: reserva de salas da Hill Valley Tech"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp==2.4.0",
+    "a2a-sdk[http-server]==1.4.1",
+    "uvicorn==0.58.0",
+    "starlette==1.11.2",
+    "pydantic==2.14.4",
+]
+
+# Os dois processos rodam como script, então a instalação só traz as dependências.
+[tool.setuptools]
+py-modules = []
