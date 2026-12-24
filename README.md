@@ -95,8 +95,8 @@ cerca de 1 segundo.
 ```
 [mcp] metodo="tools/list" id=1 traceparent="00-<trace-id>-<span-id>-01" nome=null retry=false cliente="agente-central-de-salas"
 ```
-- **Testes da retomada e da limpeza das pausas**, com os relógios simulados: com o Python do ambiente virtual, rode
-  `python -m unittest discover -s testes -b -v`. Eles usam portas próprias e não dependem dos dois processos.
+- **Testes da retomada, da limpeza das pausas e da perda de resposta**, com os relógios simulados: com o Python do
+  ambiente virtual, rode `python -m unittest discover -s testes -b -v`. Eles usam portas próprias e não dependem dos dois processos.
 - Variáveis opcionais: `MCP_PORTA` (7301), `AGENTE_PORTA` (7300) e `MCP_URL` (`http://127.0.0.1:7301/mcp`).
 
 ## Onde a ponte acontece
@@ -156,6 +156,26 @@ Task continua em `TASK_STATE_INPUT_REQUIRED`.
 - **Memória:** cada Task parada mantém rotinas do SDK A2A vivas. `interrupted_task_timeout` as libera após 15
   minutos sem atividade. As Tasks encerradas ficam em memória até o agente parar.
 
+### Reserva sem resposta do servidor MCP
+
+Se a conexão falha na chamada que grava a reserva, a Task termina em `TASK_STATE_FAILED`, no pedido inicial ou
+na retomada, e a mensagem diz o que se sabe:
+
+| Falha | Mensagem |
+|---|---|
+| A resposta se perdeu ou o tempo se esgotou | `Não foi possível confirmar se a reserva foi feita. Confira a sala antes de enviar um novo pedido.` |
+| A conexão não chegou a ser aberta | `O servidor de salas não respondeu e a reserva não foi feita. Envie um novo pedido mais tarde.` |
+
+- **Na dúvida, resultado desconhecido:** só a falha ao conectar (`ConnectError` ou `ConnectTimeout`) garante que o
+  servidor não recebeu o pedido. O agente decide pelo tipo da exceção e pela causa, porque resposta
+  perdida e falha ao conectar chegam com o mesmo código.
+- **Sem repetição automática:** se a reserva já existe, o servidor acusaria conflito com ela, e a nova escolha
+  criaria outra.
+- **Fora desse tratamento:** `tools/list`, `resources/read` e `escolha=recusar` não gravam reserva e mantêm a
+  mensagem de erro da chamada. O detalhe técnico fica no log do agente.
+- **Conferir a sala:** o agente não tem comando de consulta. A conferência é feita no servidor MCP, com a tool
+  `consultar_disponibilidade`.
+
 ### Agente como host MCP
 
 - **Descoberta:** a cada pedido novo, o agente chama `tools/list` e usa a tool que exige exatamente os campos
@@ -187,7 +207,7 @@ Task continua em `TASK_STATE_INPUT_REQUIRED`.
 ## Saída do validador
 
 ```
-trace-id desta execucao: f145c8715ddd7b3e2b3ecaafe252e06e
+trace-id desta execucao: 3d825f5e710f6ce2a0f3fdee4fce0d03
 procure esse valor no stderr do servidor MCP para conferir a propagacao do traceparent.
 
 PASS 01 tools/list traz as tres tools

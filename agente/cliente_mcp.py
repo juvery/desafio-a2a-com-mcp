@@ -9,7 +9,8 @@ import re
 import secrets
 from typing import Any
 
-from mcp import MCPError
+import httpx2
+from mcp import ConnectionClosedError, MCPError, RequestTimeoutError
 from mcp.client.client import Client
 from mcp_types import (
     CallToolResult,
@@ -66,6 +67,25 @@ def criar_cliente(url: str) -> Client:
     )
 
 
+def ficou_sem_resposta(erro: MCPError) -> bool:
+    """A resposta não chegou, e o servidor pode ter executado a chamada.
+
+    Vale o tipo, e não o código: um erro enviado pelo servidor com o mesmo código é um `MCPError` simples.
+    """
+    return isinstance(erro, (ConnectionClosedError, RequestTimeoutError))
+
+
+def nao_conectou(erro: MCPError) -> bool:
+    """A conexão não chegou a ser aberta, então o servidor não recebeu a chamada.
+
+    Depende de o servidor responder em JSON, como o deste projeto. Com SSE retomável, o SDK
+    também põe aqui a falha de uma reconexão, feita depois de o pedido ter sido entregue.
+    """
+    return isinstance(erro, ConnectionClosedError) and isinstance(
+        erro.__cause__, (httpx2.ConnectError, httpx2.ConnectTimeout)
+    )
+
+
 class CentralDeSalas:
     """As três operações MCP de que o agente precisa, com o trace da Task em todas."""
 
@@ -107,4 +127,4 @@ class CentralDeSalas:
         )
 
 
-__all__ = ["CentralDeSalas", "MCPError", "criar_cliente", "trace_de"]
+__all__ = ["CentralDeSalas", "MCPError", "criar_cliente", "ficou_sem_resposta", "nao_conectou", "trace_de"]

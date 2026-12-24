@@ -10,6 +10,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from typing import Any
 from weakref import WeakValueDictionary
 
 from a2a.helpers.proto_helpers import new_text_message, new_text_part
@@ -22,7 +23,7 @@ from a2a.utils.constants import TERMINAL_TASK_STATES
 from a2a.utils.errors import UnsupportedOperationError
 from mcp_types import INVALID_PARAMS, CallToolResult, ElicitResult, InputRequiredResult, TextContent, Tool
 
-from cliente_mcp import CentralDeSalas, MCPError, trace_de
+from cliente_mcp import CentralDeSalas, MCPError, ficou_sem_resposta, nao_conectou, trace_de
 
 logger = logging.getLogger("agente")
 
@@ -32,6 +33,10 @@ _PEDIDO = re.compile(
 _ESCOLHA = re.compile(r"escolha=(\S+)")
 FORMATO = "reservar sala=<id> inicio=<iso8601> fim=<iso8601> responsavel=<nome>"
 RETOMADA_IMPOSSIVEL = "Não foi possível retomar a reserva. Envie um novo pedido."
+RESULTADO_DESCONHECIDO = (
+    "Não foi possível confirmar se a reserva foi feita. Confira a sala antes de enviar um novo pedido."
+)
+RESERVA_NAO_FEITA = "O servidor de salas não respondeu e a reserva não foi feita. Envie um novo pedido mais tarde."
 
 # O mesmo prazo do requestState no servidor MCP (VALIDADE_DO_ESTADO). O agente não pode
 # lê-lo, porque o estado é opaco: se um mudar, o outro muda junto.
@@ -229,7 +234,7 @@ class Ponte(AgentExecutor):
         argumentos = pedido.groupdict()
         tool = _tool_de_reserva(await self._central.descobrir_tools(trace), set(argumentos))
         politica = await self._central.versao_da_politica(trace)
-        resultado = await self._central.chamar(tool, argumentos, trace)
+        resultado = await self._reservar(task.task_id, tool, argumentos, trace)
         await self._traduzir(task, resultado, tool, argumentos, politica, trace, contexto)
 
     async def _continuar(
@@ -250,16 +255,36 @@ class Ponte(AgentExecutor):
         trace = trace or pausa.trace
         # PONTE, volta: o mesmo tools/call, com id novo, a chave do servidor e o
         # requestState ecoado como chegou.
-        resultado = await self._central.chamar(
-            pausa.tool,
-            pausa.argumentos,
-            trace,
-            respostas={pausa.chave: resposta},
-            request_state=pausa.request_state,
-        )
+        retomada = {"respostas": {pausa.chave: resposta}, "request_state": pausa.request_state}
+        if resposta.action == "accept":
+            resultado = await self._reservar(task.task_id, pausa.tool, pausa.argumentos, trace, **retomada)
+        else:
+            # A recusa nunca grava reserva, então não há resultado a confirmar.
+            resultado = await self._central.chamar(pausa.tool, pausa.argumentos, trace, **retomada)
         await self._traduzir(
             task, resultado, pausa.tool, pausa.argumentos, pausa.politica, trace, pausa.contexto
         )
+
+    async def _reservar(
+        self,
+        task_id: str,
+        tool: str,
+        argumentos: dict[str, str],
+        trace: tuple[str, str] | None,
+        **retomada: Any,
+    ) -> CallToolResult | InputRequiredResult:
+        """Faz a chamada que pode gravar a reserva e distingue "não foi feita" de "não se sabe".
+
+        Sem resposta, a chamada não é repetida: se a reserva já existe, o servidor acusaria
+        conflito com ela, e a nova escolha criaria outra.
+        """
+        try:
+            return await self._central.chamar(tool, argumentos, trace, **retomada)
+        except MCPError as erro:
+            if not ficou_sem_resposta(erro):
+                raise
+            logger.warning("task %s: reserva sem resposta do servidor MCP %s: %s", task_id, erro.code, erro)
+            raise PedidoRecusado(RESERVA_NAO_FEITA if nao_conectou(erro) else RESULTADO_DESCONHECIDO) from erro
 
     async def _traduzir(
         self,

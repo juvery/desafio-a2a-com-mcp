@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -31,6 +32,10 @@ import servidor  # noqa: E402
 from cliente_mcp import CentralDeSalas  # noqa: E402
 
 ORIENTACAO = "Não foi possível retomar a reserva. Envie um novo pedido."
+RESULTADO_DESCONHECIDO = (
+    "Não foi possível confirmar se a reserva foi feita. Confira a sala antes de enviar um novo pedido."
+)
+RESERVA_NAO_FEITA = "O servidor de salas não respondeu e a reserva não foi feita. Envie um novo pedido mais tarde."
 INICIO, FIM = "2026-11-03T14:00:00-03:00", "2026-11-03T15:00:00-03:00"
 PEDIDO = f"reservar sala=sala-garagem inicio={INICIO} fim={FIM} responsavel=Marty"
 VERSAO = "io.modelcontextprotocol/protocolVersion"
@@ -65,6 +70,9 @@ class AmbienteTest(unittest.TestCase):
         self.estados: list[str] = []
         self.respostas: list[str] = []
         self.falha_na_retomada: MCPError | None = None
+        self.falha_antes_do_envio: MCPError | None = None  # o servidor MCP não chega a receber a chamada
+        self.falha_na_resposta: MCPError | None = None  # o servidor MCP executa, e a resposta se perde
+        self.chamadas = 0  # `tools/call` feitos pelo agente
         self.liberar_retomada: threading.Event | None = None
         self.retomada_chegou = threading.Event()
 
@@ -86,8 +94,9 @@ class AmbienteTest(unittest.TestCase):
         self.url_mcp = f"http://127.0.0.1:{porta_mcp}/mcp"
         self.url_a2a = f"http://127.0.0.1:{porta_agente}{agente.CAMINHO_A2A}"
         self._trocar(agente, "URL_MCP", self.url_mcp)
-        mcp = servidor.criar_servidor(servidor.Agenda(servidor.PASTA_DADOS), self.segredo)
-        self._subir(mcp.streamable_http_app(json_response=True, stateless_http=True), porta_mcp)
+        self.agenda = servidor.Agenda(servidor.PASTA_DADOS)
+        mcp = servidor.criar_servidor(self.agenda, self.segredo)
+        self.parar_mcp = self._subir(mcp.streamable_http_app(json_response=True, stateless_http=True), porta_mcp)
         self._subir(agente.criar_app(), porta_agente)
 
     # --- apoio
@@ -102,11 +111,16 @@ class AmbienteTest(unittest.TestCase):
         original = CentralDeSalas.chamar
 
         async def chamar(central, *args, **kwargs):
+            self.chamadas += 1
+            if self.falha_antes_do_envio is not None:
+                raise self.falha_antes_do_envio
             if kwargs.get("request_state") is not None and self.falha_na_retomada is not None:
                 raise self.falha_na_retomada
             resultado = await original(central, *args, **kwargs)
             if estado := getattr(resultado, "request_state", None):
                 self.estados.append(estado)
+            if self.falha_na_resposta is not None:
+                raise self.falha_na_resposta
             if kwargs.get("request_state") is not None and self.liberar_retomada is not None:
                 # O servidor MCP já respondeu, mas o agente ainda não recebeu.
                 self.retomada_chegou.set()
@@ -154,7 +168,7 @@ class AmbienteTest(unittest.TestCase):
         """Deixa a limpeza agendada rodar algumas vezes."""
         time.sleep(self.intervalo_da_limpeza * 8)
 
-    def _subir(self, app: object, porta: int) -> None:
+    def _subir(self, app: object, porta: int) -> Callable[[], None]:
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=porta, log_level="error"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
@@ -168,6 +182,7 @@ class AmbienteTest(unittest.TestCase):
         while not server.started:
             self.assertLess(time.monotonic(), limite, "o servidor não subiu")
             time.sleep(0.02)
+        return parar
 
     def _post(self, url: str, metodo: str, params: dict, headers: dict | None = None) -> dict:
         corpo = json.dumps({"jsonrpc": "2.0", "id": secrets.token_hex(4), "method": metodo, "params": params})
